@@ -209,12 +209,12 @@ svg.ic{flex:0 0 auto; display:block}
   display:flex; align-items:center; justify-content:space-between; margin-top:3px; padding-top:6px;
   border-top:1px dashed var(--border);
 }
-.switch{display:inline-flex; align-items:center; gap:7px; font-size:11.5px; color:var(--muted); cursor:pointer}
-.switch input{display:none}
+.switch,.switch2{display:inline-flex; align-items:center; gap:7px; font-size:11.5px; color:var(--muted); cursor:pointer}
+.switch input,.switch2 input{display:none}
 .switch-ui{width:28px; height:16px; border-radius:999px; background:#263346; position:relative; transition:background .15s; flex:0 0 auto}
 .switch-ui::after{content:""; position:absolute; left:2px; top:2px; width:12px; height:12px; border-radius:50%; background:#8698b1; transition:transform .15s, background .15s}
-.switch input:checked + .switch-ui{background:rgba(77,141,255,.85)}
-.switch input:checked + .switch-ui::after{transform:translateX(12px); background:#fff}
+.switch input:checked + .switch-ui,.switch2 input:checked + .switch-ui{background:rgba(77,141,255,.85)}
+.switch input:checked + .switch-ui::after,.switch2 input:checked + .switch-ui::after{transform:translateX(12px); background:#fff}
 .link-btn{border:0; background:transparent; color:var(--dim); font-size:11.5px; cursor:pointer; padding:2px 0}
 .link-btn:hover{color:var(--accent2)}
 .link-btn:disabled{opacity:.4; cursor:default; pointer-events:none}
@@ -910,6 +910,11 @@ html.js-ready .boot-warn{display:none}
         <input type="range" id="pGap" min="4" max="60" step="2" value="16">
         <b id="vGap">16</b>
       </div>
+      <div class="param-row" title="细微色差增强：用局部方向一致性识别成片的颜色微调，忽略零散噪声。适合检测『改了颜色但差别不大』的情况">
+        <label class="switch2"><input type="checkbox" id="pFine"><span class="switch-ui"></span>细微色差增强</label>
+        <input type="range" id="pFineTh" min="0.001" max="0.010" step="0.001" value="0.003" title="增强灵敏度：越小越敏感">
+        <b id="vFineTh">0.003</b>
+      </div>
       <div class="param-foot">
         <label class="switch"><input type="checkbox" id="pShowBoxes" checked><span class="switch-ui"></span>显示差异框与编号</label>
         <button class="link-btn" id="pReset" type="button">恢复默认</button>
@@ -1085,7 +1090,7 @@ html.js-ready .boot-warn{display:none}
 'use strict';
 
 /* ---- build & early error guard（必须最先执行：脚本没运行 / 初始化抛错时给出页内可见提示，手机预览里也能直接看到原因） ---- */
-const BUILD = 'r15';  // r15：位图放大自适应锐化显示层（unsharp mask，仅显示、不改比对基准）
+const BUILD = 'r16';  // r16：细微色差增强（3×3 局部方向一致性判据，可选，默认关闭保持等价）
 const BOOT_T0 = (window.performance && performance.now) ? performance.now() : 0;
 document.documentElement.classList.add('js-ready');
 window.__icwErrs = [];
@@ -1115,7 +1120,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 /* ================= constants & tiny utils ================= */
-const DEFAULTS = { threshold: 0.07, minArea: 24, mergeGap: 16, showBoxes: true };
+const DEFAULTS = { threshold: 0.07, minArea: 24, mergeGap: 16, fine: false, fineTh: 0.003, showBoxes: true };
 const MIN_SCALE = 0.01, MAX_SCALE = 24;
 const FONT_STACK = '"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif';
 const MONO_STACK = '"Cascadia Code",Consolas,"SF Mono",Menlo,monospace';
@@ -1369,6 +1374,62 @@ function computeDiff(a, b, w, h, threshold) {
     }
   }
   return { mask, diffCount: count };
+}
+
+/* ================= r16：细微色差增强（通用判据，不依赖具体颜色） =================
+   真实改色（文字/色块）在局部小区域内所有像素朝"同一方向"变化；压缩噪声与抗锯齿伪影是零散随机的。
+   做法：以 3×3 小块为单位统计 RGB 差向量，方向一致性 ratio = |平均向量| / 平均长度。
+   ratio 高、幅度足够、且块内多数像素超细阈值的块判为真实改色，把块内像素并入主掩码。
+   块按全局行对齐（rowBase），保证分带并行与整图单次计算结果逐像素一致。
+   fineTh 默认 0.003（远低于主阈值 0.07），足以覆盖 2~3 级的颜色微调。 */
+const FINE_BLOCK = 3, FINE_TH = 0.003, FINE_RATIO = 0.7, FINE_MIN_MEAN = 1.5, FINE_MIN_VEC = 0.8;
+function applyFineMask(mask, a, b, w, h, rowBase, fineTh) {
+  // 常量内联，保证函数 toString() 序列化到 Worker 后自包含
+  const BS = 3, DEF_TH = 0.003, RATIO_MIN = 0.7, MIN_MEAN = 1.5, MIN_VEC = 0.8;
+  fineTh = fineTh || DEF_TH;
+  const fineMax = 35215 * fineTh * fineTh;
+  const n = w * h;
+  const dr = new Float32Array(n), dg = new Float32Array(n), db = new Float32Array(n);
+  const dl = new Float32Array(n), cand = new Uint8Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const r1 = a[i], g1 = a[i+1], b1 = a[i+2], r2 = b[i], g2 = b[i+1], b2 = b[i+2];
+    dr[p] = r1 - r2; dg[p] = g1 - g2; db[p] = b1 - b2;
+    const y1 = r1 * 0.29889531 + g1 * 0.58662247 + b1 * 0.11448223;
+    const y2 = r2 * 0.29889531 + g2 * 0.58662247 + b2 * 0.11448223;
+    const dy = y1 - y2;
+    const di = (r1 * 0.59597799 - g1 * 0.27417610 - b1 * 0.32180189) - (r2 * 0.59597799 - g2 * 0.27417610 - b2 * 0.32180189);
+    const dq = (r1 * 0.21147017 - g1 * 0.52261711 + b1 * 0.31114694) - (r2 * 0.21147017 - g2 * 0.52261711 + b2 * 0.31114694);
+    const delta = 0.5053 * dy * dy + 0.299 * di * di + 0.1957 * dq * dq;
+    dl[p] = Math.sqrt(dr[p] * dr[p] + dg[p] * dg[p] + db[p] * db[p]);
+    if (delta > fineMax && dl[p] > 0.5) cand[p] = 1;
+  }
+  const gStart = Math.floor(rowBase / BS) * BS;
+  const gEnd = rowBase + h;
+  let added = 0;
+  for (let gy = gStart; gy < gEnd; gy += BS) {
+    const y0 = Math.max(gy, rowBase), y1loc = Math.min(gy + BS, gEnd);
+    if (y0 >= y1loc) continue;
+    for (let bx = 0; bx < w; bx += BS) {
+      const x1 = Math.min(w, bx + BS);
+      let sx = 0, sy = 0, sz = 0, sLen = 0, cnt = 0, above = 0;
+      for (let y = y0; y < y1loc; y++) for (let x = bx; x < x1; x++) {
+        const p = (y - rowBase) * w + x;
+        sx += dr[p]; sy += dg[p]; sz += db[p]; sLen += dl[p]; cnt++;
+        if (cand[p]) above++;
+      }
+      const meanLen = sLen / cnt;
+      const vx = sx / cnt, vy = sy / cnt, vz = sz / cnt;
+      const vecLen = Math.sqrt(vx * vx + vy * vy + vz * vz);
+      const ratio = meanLen > 0.01 ? vecLen / meanLen : 0;
+      if (meanLen >= MIN_MEAN && ratio >= RATIO_MIN && vecLen >= MIN_VEC && above >= cnt * 0.5) {
+        for (let y = y0; y < y1loc; y++) for (let x = bx; x < x1; x++) {
+          const p = (y - rowBase) * w + x;
+          if (!mask[p]) { mask[p] = 1; added++; }
+        }
+      }
+    }
+  }
+  return added;
 }
 
 /* 聚类格子扫描（可按行带拆分）：mask 为从全局行 rowBase 开始的掩码副本，只扫描格子行 [cy0, cy1)。
@@ -2194,12 +2255,12 @@ function buildHeatCanvas(mask, aw, ah) {
    调整最小面积 / 合并间距 / 忽略区时直接复用掩码，热力图层也按（掩码 + 忽略区）复用 */
 const diffCache = new WeakMap();   // key: rA（栅格缓存条目）→ { rB, threshold, aw, ah, mask, diffCount, work, heat }
 const diffStats = { diffHits: 0, diffMisses: 0, heatHits: 0, heatMisses: 0 };
-function diffCacheHit(rA, rB, aw, ah, threshold) {
+function diffCacheHit(rA, rB, aw, ah, threshold, fine, fineTh) {
   const e = rA ? diffCache.get(rA) : null;
-  return (e && e.rB === rB && e.threshold === threshold && e.aw === aw && e.ah === ah) ? e : null;
+  return (e && e.rB === rB && e.threshold === threshold && !!e.fine === !!fine && (e.fineTh || 0) === (fineTh || 0) && e.aw === aw && e.ah === ah) ? e : null;
 }
-function diffCachePut(rA, rB, aw, ah, threshold, mask, diffCount) {
-  const e = { rB, threshold, aw, ah, mask, diffCount, work: new Uint8Array(mask.length), heat: null };
+function diffCachePut(rA, rB, aw, ah, threshold, fine, fineTh, mask, diffCount) {
+  const e = { rB, threshold, fine: !!fine, fineTh: fineTh || 0, aw, ah, mask, diffCount, work: new Uint8Array(mask.length), heat: null };
   if (rA) diffCache.set(rA, e);
   return e;
 }
@@ -2261,22 +2322,23 @@ function analyzePair(A, B, params, ignores, opts = {}) {
   // 不降采样：按原图分辨率逐像素比对（aw=W、ah=H）
   const aw = Math.max(2, Math.round(W)), ah = Math.max(2, Math.round(H));
   const rA = getRaster(A.src, aw, ah), rB = getRaster(B.src, aw, ah);
-  let dc = diffCacheHit(rA, rB, aw, ah, params.threshold);
+  let dc = diffCacheHit(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh);
   let baseMs = 0;
   if (dc) diffStats.diffHits++;
   else {
     diffStats.diffMisses++;
     const t0 = performance.now();
     const d = computeDiff(rA.data.data, rB.data.data, aw, ah, params.threshold);
+    if (params.fine) d.diffCount += applyFineMask(d.mask, rA.data.data, rB.data.data, aw, ah, 0, params.fineTh);
     baseMs = performance.now() - t0;
-    dc = diffCachePut(rA, rB, aw, ah, params.threshold, d.mask, d.diffCount);
+    dc = diffCachePut(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh, d.mask, d.diffCount);
   }
   return runPipeline(rA, rB, dc, params, ignores, A, B, W, H, opts.thumbs !== false, baseMs);
 }
 
 /* ---------- 批量并行：内联 Web Worker 池（不依赖外部文件；失败自动回退主线程串行） ---------- */
 function buildAnalyzeWorkerSource() {
-  const fns = [clamp, colorDelta, hasManySiblings, antialiased, computeDiff, ignoreRects, applyIgnores, clusterScanCells, clusterFromCells, clusterFromCellsFlat, clusterDiffs, sortReadingOrder, rgbToLab, cropSideStats, classifyRegion];
+  const fns = [clamp, colorDelta, hasManySiblings, antialiased, computeDiff, applyFineMask, ignoreRects, applyIgnores, clusterScanCells, clusterFromCells, clusterFromCellsFlat, clusterDiffs, sortReadingOrder, rgbToLab, cropSideStats, classifyRegion];
   return fns.map(fn => `const ${fn.name} = ${fn.toString()};`).join('\n') + `
 self.onmessage = function (ev) {
   const d = ev.data || {};
@@ -2284,6 +2346,7 @@ self.onmessage = function (ev) {
     const dataA = new Uint8ClampedArray(d.bufA), dataB = new Uint8ClampedArray(d.bufB);
     const t0 = performance.now();
     const r = computeDiff(dataA, dataB, d.aw, d.ah, d.threshold);
+    if (d.fine) r.diffCount += applyFineMask(r.mask, dataA, dataB, d.aw, d.ah, 0, d.fineTh);
     const ign = applyIgnores(r.mask, d.aw, d.ah, d.W, d.H, d.ignores || []);
     let raw = clusterDiffs(r.mask, d.aw, d.ah, d.W, d.H, d.params);
     raw = sortReadingOrder(raw);
@@ -2389,7 +2452,7 @@ async function analyzePairAsync(A, B, params, ignores, opts = {}) {
     if (B.src && typeof B.src === 'object') rasterDrop(B.src);
     const bufA = rA.data.data, bufB = rB.data.data;
     const res = await analyzePool.run({
-      W, H, aw, ah, threshold: params.threshold,
+      W, H, aw, ah, threshold: params.threshold, fine: params.fine, fineTh: params.fineTh,
       params: { minArea: params.minArea, mergeGap: params.mergeGap },
       ignores: (ignores || []).map(ig => ({ id: ig.id, bbox: ig.bbox.slice() })),
       bufA: bufA.buffer, bufB: bufB.buffer,
@@ -3040,7 +3103,7 @@ function shouldAsyncDiff(A, B) {
   if (!diffPool.supported()) return false;
   const aw = Math.max(2, Math.round(W)), ah = Math.max(2, Math.round(H));
   const eA = A.src ? rasterCache.get(A.src) : null, eB = B.src ? rasterCache.get(B.src) : null;
-  if (eA && eB && diffCacheHit(eA, eB, aw, ah, state.params.threshold)) return false;   // 已有缓存：主线程复用更快
+  if (eA && eB && diffCacheHit(eA, eB, aw, ah, state.params.threshold, state.params.fine, state.params.fineTh)) return false;   // 已有缓存：主线程复用更快
   return true;
 }
 function startAsyncCompare(A, B, seq, opts, rAin, rBin) {
@@ -3069,7 +3132,9 @@ function startAsyncCompare(A, B, seq, opts, rAin, rBin) {
     if (token.cancelled || seq !== compareSeq) return;
     state.diffToken = null;
     if (!band) return;
-    const dc = diffCachePut(rA, rB, aw, ah, params.threshold, band.mask, band.diffCount);
+    // 分带只算主阈值；增强层在主线程对合并后的完整掩码统一执行，保证块判定与同步路径逐像素一致
+    if (params.fine) band.diffCount += applyFineMask(band.mask, rA.data.data, rB.data.data, aw, ah, 0, params.fineTh);
+    const dc = diffCachePut(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh, band.mask, band.diffCount);
     if (!opts.sync && shouldAsyncPipe(A, B)) {
       // 差异算完后，聚类 / 分类 / 热力图继续交给后台线程（保持「正在比对大图」状态直到清单就绪）
       startPipeRecompute(A, B, seq, opts, rA, rB, dc, performance.now() - tStart, { params, ignores, keepComparing: true });
@@ -3178,7 +3243,7 @@ function runCompare(opts = {}) {
     let rA, rB;
     try { rA = getRaster(A.src, aw, ah); rB = getRaster(B.src, aw, ah); }
     catch (e) { toast('图片读取失败，无法比对'); return; }
-    const dc = diffCacheHit(rA, rB, aw, ah, state.params.threshold);
+    const dc = diffCacheHit(rA, rB, aw, ah, state.params.threshold, state.params.fine, state.params.fineTh);
     if (dc) {
       // 复用差异缓存：只重算聚类 / 分类 / 热力图，全部在后台线程执行，主线程立即返回、旧清单保持显示
       diffStats.diffHits++;
@@ -4844,7 +4909,7 @@ function buildReportJSON() {
     old: { name: A.name, width: A.width, height: A.height, kind: (A.doc && A.doc.kindLabel) || '图片', pages: sidePageCount(A), page: state.page + 1 },
     new: { name: B.name, width: B.width, height: B.height, kind: (B.doc && B.doc.kindLabel) || '图片', pages: sidePageCount(B), page: state.page + 1 },
     pageInfo: totalPages > 1 ? { index: state.page + 1, total: totalPages, oldLabel: A.curLabel || '', newLabel: B.curLabel || '' } : null,
-    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap },
+    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh },
     analysis: an ? {
       workWidth: an.aw, workHeight: an.ah,
       diffPixels: an.diffCount,
@@ -6506,7 +6571,7 @@ function buildBatchJSON() {
     tool: '图片内容比对工作台',
     scene: '改稿追踪 · 批量任务队列',
     exportedAt: new Date().toISOString(),
-    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap },
+    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh },
     totals: tot,
     jobs: jobs.map((job, i) => ({
       index: i + 1,
@@ -7332,7 +7397,7 @@ function serializeIgnores(list) { return (list || []).map(ig => ({ id: ig.id, bb
 function serializeSession() {
   return {
     v: 1, savedAt: Date.now(),
-    params: { threshold: state.params.threshold, minArea: state.params.minArea, mergeGap: state.params.mergeGap },
+    params: { threshold: state.params.threshold, minArea: state.params.minArea, mergeGap: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh },
     showBoxes: !!state.showBoxes, mode: state.mode,
     activeJobId: state.activeJobId,
     parallel: clamp(Number(state.parallel) || 2, 1, 4),
@@ -7446,6 +7511,8 @@ async function restoreSession() {
     threshold: clamp(Number(p.threshold) || DEFAULTS.threshold, 0.01, 0.20),
     minArea: clamp(Math.round(Number(p.minArea) || DEFAULTS.minArea), 4, 200),
     mergeGap: clamp(Math.round(Number(p.mergeGap) || DEFAULTS.mergeGap), 4, 60),
+    fine: p.fine === true,
+    fineTh: clamp(Number(p.fineTh) || DEFAULTS.fineTh, 0.001, 0.05),
     showBoxes: DEFAULTS.showBoxes,
   };
   state.showBoxes = saved.showBoxes !== false;
@@ -8567,16 +8634,25 @@ $('#onionRange').addEventListener('input', (e) => {
 
 // params
 const pThreshold = $('#pThreshold'), pMinArea = $('#pMinArea'), pGap = $('#pGap'), pShowBoxes = $('#pShowBoxes');
+const pFine = $('#pFine'), pFineTh = $('#pFineTh');
 function updateParamLabels() {
   $('#vThreshold').textContent = Number(state.params.threshold).toFixed(2);
   $('#vMinArea').textContent = String(state.params.minArea);
   $('#vGap').textContent = String(state.params.mergeGap);
+  pFine.checked = !!state.params.fine;
+  pFineTh.value = String(state.params.fineTh || DEFAULTS.fineTh);
+  pFineTh.disabled = !state.params.fine;
+  pFineTh.style.opacity = state.params.fine ? '1' : '0.4';
+  $('#vFineTh').textContent = Number(state.params.fineTh || DEFAULTS.fineTh).toFixed(3);
+  $('#vFineTh').style.opacity = state.params.fine ? '1' : '0.4';
 }
 let paramTimer = 0;
 function onParamInput() {
   state.params.threshold = parseFloat(pThreshold.value);
   state.params.minArea = parseInt(pMinArea.value, 10);
   state.params.mergeGap = parseInt(pGap.value, 10);
+  state.params.fine = !!pFine.checked;
+  state.params.fineTh = parseFloat(pFineTh.value);
   updateParamLabels();
   clearTimeout(paramTimer);
   paramTimer = setTimeout(() => {
@@ -8587,9 +8663,12 @@ function onParamInput() {
 pThreshold.addEventListener('input', onParamInput);
 pMinArea.addEventListener('input', onParamInput);
 pGap.addEventListener('input', onParamInput);
+pFine.addEventListener('change', onParamInput);
+pFineTh.addEventListener('input', onParamInput);
 pThreshold.addEventListener('change', () => pThreshold.blur());
 pMinArea.addEventListener('change', () => pMinArea.blur());
 pGap.addEventListener('change', () => pGap.blur());
+pFineTh.addEventListener('change', () => pFineTh.blur());
 pShowBoxes.addEventListener('change', () => {
   state.showBoxes = pShowBoxes.checked;
   if (!state.showBoxes) setHover(null);
@@ -8603,6 +8682,8 @@ $('#pReset').addEventListener('click', (e) => {
   pThreshold.value = String(DEFAULTS.threshold);
   pMinArea.value = String(DEFAULTS.minArea);
   pGap.value = String(DEFAULTS.mergeGap);
+  pFine.checked = DEFAULTS.fine;
+  pFineTh.value = String(DEFAULTS.fineTh);
   pShowBoxes.checked = true;
   updateParamLabels();
   if (state.A && state.B) runCompare({ keepView: true });
@@ -8841,6 +8922,8 @@ window.__icw = {
   DOC_RENDER_SCALE, DOC_PAGE_MAX_PX, HI_MAX_PX, HI_MAX_PX_TOUCH, HI_MAX_EDGE, hiMaxPx, hiWantK, hiUpdate, hiSchedule, hiDrop,
   // r15：位图放大自适应锐化显示层
   IMG_HI_MAX_PX, IMG_HI_MAX_PX_TOUCH, IMG_HI_MAX_EDGE, imgHiMaxPx, IMG_SHARP_LEVELS, IMG_SHARP_SIGMA, ensureSharpFilters, imgSharpRender, imagePage,
+  // r16：细微色差增强（通用局部方向一致性判据）
+  FINE_BLOCK, FINE_TH, FINE_RATIO, FINE_MIN_MEAN, FINE_MIN_VEC, applyFineMask,
 };
 })();
 </script>
