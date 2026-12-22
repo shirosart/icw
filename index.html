@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>图片内容比对工作台 · 改稿追踪</title>
+<title>内容比对工作台 · 改稿追踪</title>
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <style>
 :root{
@@ -758,7 +758,7 @@ html.js-ready .boot-warn{display:none}
         <rect x="10" y="10" width="11" height="11" rx="2.6" fill="rgba(255,255,255,.28)"/>
       </svg>
     </div>
-    <div class="brand-name">图片内容比对工作台</div>
+    <div class="brand-name">内容比对工作台</div>
     <span class="scene-pill">改稿追踪</span>
   </div>
   <div class="vr"></div>
@@ -4898,7 +4898,7 @@ function buildReportJSON() {
   const c = countStatus();
   const totalPages = (state.A && state.B) ? docPageCount() : 1;
   return {
-    tool: '图片内容比对工作台',
+    tool: '内容比对工作台',
     scene: '设计稿改稿追踪（同源两版对比）',
     exportedAt: new Date().toISOString(),
     old: { name: A.name, width: A.width, height: A.height, kind: (A.doc && A.doc.kindLabel) || '图片', pages: sidePageCount(A), page: state.page + 1 },
@@ -6563,7 +6563,7 @@ function buildBatchJSON() {
     }
   }
   return {
-    tool: '图片内容比对工作台',
+    tool: '内容比对工作台',
     scene: '改稿追踪 · 批量任务队列',
     exportedAt: new Date().toISOString(),
     params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh },
@@ -6723,7 +6723,7 @@ function exportBatchReportPNG() {
 
   // footer
   g.fillStyle = '#55657c'; g.font = `400 11px ${F}`;
-  g.fillText('图片内容比对工作台 · 本机浏览器生成，图片与结果均未上传；蓝色竖条标记为当前工作台任务。逐条复核请打开对应任务后导出单组标注图。', pad, Hc - 26);
+  g.fillText('内容比对工作台 · 本机浏览器生成，图片与结果均未上传；蓝色竖条标记为当前工作台任务。逐条复核请打开对应任务后导出单组标注图。', pad, Hc - 26);
 
   c.toBlob((blob) => {
     if (!blob) { toast('汇总报表导出失败'); return; }
@@ -6944,7 +6944,7 @@ footer b{color:#475467;font-weight:600}
 <div class="wrap">
   <header class="head">
     <div>
-      <div class="eyebrow">图片内容比对工作台 · 改稿追踪</div>
+      <div class="eyebrow">内容比对工作台 · 改稿追踪</div>
       <h1>批量改稿比对汇总</h1>
       <div class="meta">导出时间 ${escHtml(stamp)} · 共 ${tot.jobs} 组（完成 ${tot.done} · 失败 ${tot.error} · 未比对 ${tot.waiting}）</div>
       <div class="meta">判定阈值 ${escHtml(Number(p.threshold).toFixed(2))} · 最小面积 ${escHtml(String(p.minArea))} px² · 合并间距 ${escHtml(String(p.mergeGap))} px · 图片仅在本机浏览器处理，未上传</div>
@@ -6984,7 +6984,7 @@ footer b{color:#475467;font-weight:600}
   ${details}
 
   <footer>
-    <b>说明：</b>本报告由「图片内容比对工作台」在本机浏览器生成，图片与比对结果均未上传。差异框、确认 / 忽略状态与备注以导出时的任务数据为准；逐条明细默认展开，可点击任务标题折叠。<br>
+    <b>说明：</b>本报告由「内容比对工作台」在本机浏览器生成，图片与比对结果均未上传。差异框、确认 / 忽略状态与备注以导出时的任务数据为准；逐条明细默认展开，可点击任务标题折叠。<br>
     需要正式归档时，可点击右上角「打印 / 存为 PDF」在打印对话框中选择「另存为 PDF」；也可以直接在工作台队列中点击「导出汇总 PDF」下载 A4 版式文件。
   </footer>
 </div>
@@ -7071,7 +7071,7 @@ function buildPdfBlob(pages, pageW, pageH, title, opts = {}) {
   const d = new Date();
   const dt = `D:${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
   beginObj(3);
-  push(`<< /Title ${pdfHexText(title)} /Producer (Image Compare Workbench) /Creator ${pdfHexText(meta.creator || '图片内容比对工作台')} /Subject ${pdfHexText(meta.subject || '批量改稿比对汇总报表')} /Keywords ${pdfHexText(meta.keywords || '图片比对,改稿追踪,差异清单')} /CreationDate (${dt}) >>\n`);
+  push(`<< /Title ${pdfHexText(title)} /Producer (Image Compare Workbench) /Creator ${pdfHexText(meta.creator || '内容比对工作台')} /Subject ${pdfHexText(meta.subject || '批量改稿比对汇总报表')} /Keywords ${pdfHexText(meta.keywords || '图片比对,改稿追踪,差异清单')} /CreationDate (${dt}) >>\n`);
   endObj();
   const pw = Number(pageW).toFixed(2), phs = Number(pageH).toFixed(2);
   pages.forEach((pg, i) => {
@@ -7266,7 +7266,7 @@ async function exportBatchPDF() {
       pg.textBaseline = 'middle';
       const fy = pageH - footH / 2;
       pg.textAlign = 'left';
-      pg.fillText('图片内容比对工作台 · 批量改稿比对汇总', Math.round(10 * scale), fy);
+      pg.fillText('内容比对工作台 · 批量改稿比对汇总', Math.round(10 * scale), fy);
       pg.textAlign = 'right';
       pg.fillText(`第 ${p + 1} / ${pageCount} 页`, cw - Math.round(10 * scale), fy);
       pg.textAlign = 'left';
@@ -7276,7 +7276,7 @@ async function exportBatchPDF() {
     }
     const pdf = buildPdfBlob(pages, PDF_PAGE_W, PDF_PAGE_H, `批量改稿比对汇总 ${timestamp()}`, {
       outlines,
-      meta: { creator: '图片内容比对工作台', subject: `批量改稿比对汇总报表（A4 · ${pageCount} 页）`, keywords: '图片比对,改稿追踪,差异清单,批量汇总' },
+      meta: { creator: '内容比对工作台', subject: `批量改稿比对汇总报表（A4 · ${pageCount} 页）`, keywords: '图片比对,改稿追踪,差异清单,批量汇总' },
     });
     downloadBlob(pdf, `批量汇总_${timestamp()}.pdf`);
     toast(`已导出汇总 PDF（${pageCount} 页 · A4 · ${Math.round(pdf.size / 1024)} KB · 含 ${outlines.length} 个书签）`, 3600);
