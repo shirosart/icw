@@ -1090,7 +1090,7 @@ html.js-ready .boot-warn{display:none}
 'use strict';
 
 /* ---- build & early error guard（必须最先执行：脚本没运行 / 初始化抛错时给出页内可见提示，手机预览里也能直接看到原因） ---- */
-const BUILD = 'r16';  // r16：细微色差增强（3×3 局部方向一致性判据，可选，默认关闭保持等价）
+const BUILD = 'r17';  // r17：幕帘分割线可拖到图片最左/最右边缘（0~100%，贴边仍可抓回）
 const BOOT_T0 = (window.performance && performance.now) ? performance.now() : 0;
 document.documentElement.classList.add('js-ready');
 window.__icwErrs = [];
@@ -3910,7 +3910,7 @@ cv.addEventListener('pointermove', (e) => {
   if (drag) {
     if (drag.type === 'split') {
       const wx = (p.x - state.view.tx) / state.view.scale;
-      state.split = clamp(wx / state.A.width, 0.02, 0.98);
+      state.split = clamp(wx / state.A.width, 0, 1);
       scheduleDraw();
       return;
     }
@@ -4109,7 +4109,7 @@ function focusItem(id) {
     if (it.type === 'removed') frac = (bx + bw + 16) / W;
     else if (it.type === 'added') frac = (bx - 16) / W;
     else frac = (bx + bw / 2) / W;
-    state.split = clamp(frac, 0.02, 0.98);
+    state.split = clamp(frac, 0, 1);
   }
   const vm = viewMetrics();
   const [x, y, w, h] = it.bbox;
