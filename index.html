@@ -799,7 +799,7 @@ html.js-ready .boot-warn{display:none}
   <section class="stage" id="stage">
     <canvas id="view"></canvas>
 
-    <div class="float-chip" id="scenarioChip"><span class="dot"></span><span id="scenarioText">本地比对 · 图片仅在本机浏览器处理，不会上传</span></div>
+    <div class="float-chip" id="scenarioChip"><span class="dot"></span><span id="scenarioText">本地比对 · 文件仅在本机浏览器处理，不会上传服务器</span></div>
 
     <div class="modebar" id="modebar" role="tablist" aria-label="对比模式">
       <button class="mode-btn" data-mode="side" type="button" title="两版并排查看">
@@ -7977,7 +7977,7 @@ function updateSlotUI() {
   };
   set('A', slotAEl, '选择旧版设计稿');
   set('B', slotBEl, '选择新版设计稿');
-  scenarioText.textContent = `${state.isDemo ? '示例数据' : '本地比对'} · 文件仅在本机浏览器处理，不会上传`;
+  scenarioText.textContent = `${state.isDemo ? '示例数据' : '本地比对'} · 文件仅在本机浏览器处理，不会上传服务器`;
 }
 function updateLegend() {
   let html = '';
