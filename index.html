@@ -181,7 +181,7 @@ svg.ic{flex:0 0 auto; display:block}
   width:356px; flex:0 0 356px; min-height:0; background:var(--panel); border-left:1px solid var(--border);
   display:flex; flex-direction:column;
 }
-.side-head{padding:14px 16px 10px; flex:0 0 auto}
+.side-head{padding:8px 16px 10px; flex:0 0 auto}
 .side-title-row{display:flex; align-items:baseline; gap:8px; min-width:0}
 .side-title{font-size:14px; font-weight:600; letter-spacing:.2px; white-space:nowrap}
 .count-pill{
@@ -198,7 +198,7 @@ svg.ic{flex:0 0 auto; display:block}
 .note-warn::before{content:""; width:5px; height:5px; border-radius:50%; background:var(--warn); margin-top:5px; flex:0 0 auto}
 
 .params{
-  margin:0 10px 8px; padding:8px 10px 7px; border:1px solid var(--border); border-radius:10px;
+  margin:10px 10px 6px; padding:8px 10px 7px; border:1px solid var(--border); border-radius:10px;
   background:#0d121a; flex:0 0 auto;
 }
 .param-row{display:flex; align-items:center; gap:8px; height:26px; font-size:11.5px; color:var(--muted)}
@@ -611,14 +611,14 @@ html.js-ready .boot-warn{display:none}
   .drawer-grip:active .drawer-bar{background:#6d84a6}
   .drawer-grip:focus-visible .drawer-bar{background:#8fa6c8}
   .drawer-bar{width:40px; height:4px; border-radius:99px; background:#3f4f66; transition:background .15s}
-  .side-head{padding:0 14px 8px}
+  .side-head{padding:2px 14px 8px}
   .side-title-row{min-height:26px}
   .side-title{font-size:14.5px}
   .side-stats{font-size:12px}
   .m-exports{display:flex; gap:7px; margin-top:8px}
   .m-exports .btn{flex:1; justify-content:center; height:38px; font-size:12.5px; -webkit-tap-highlight-color:transparent}
 
-  .params{margin:0 10px 6px; padding:6px 9px 5px}
+  .params{margin:4px 10px 2px; padding:6px 9px 5px}
   .param-row{height:32px; font-size:12px}
   .param-row label{width:58px; flex:0 0 58px}
   .param-row b{font-size:12px; width:34px; flex-basis:34px}
@@ -872,21 +872,6 @@ html.js-ready .boot-warn{display:none}
 
   <aside class="sidebar">
     <div class="drawer-grip" id="drawerGrip" role="button" tabindex="0" aria-label="展开或收起差异清单" aria-expanded="false" title="点击或上拉展开差异清单"><span class="drawer-bar"></span></div>
-    <div class="side-head">
-      <div class="side-title-row">
-        <span class="side-title">差异清单</span>
-        <span class="count-pill" id="countPill">0</span>
-        <span class="side-progress" id="sideProgress"></span>
-        <span class="build-tag" id="buildTag" title="页面构建版本（用于确认手机预览打开的是最新一版）">r7</span>
-      </div>
-      <div class="side-stats" id="sideStats">尚未载入图片</div>
-      <div id="sideNotes"></div>
-      <div class="m-exports" id="mExports">
-        <button class="btn" id="mBtnReport" type="button" title="导出带编号标注与变更清单的 PNG 报告">
-          <svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/></svg>导出标注图
-        </button>
-      </div>
-    </div>
 
     <div class="params">
       <div class="param-row" title="像素差异判定阈值，越小越敏感（默认 0.07）">
@@ -912,6 +897,22 @@ html.js-ready .boot-warn{display:none}
       <div class="param-foot">
         <label class="switch"><input type="checkbox" id="pShowBoxes" checked><span class="switch-ui"></span>显示差异框与编号</label>
         <button class="link-btn" id="pReset" type="button">恢复默认</button>
+      </div>
+    </div>
+
+    <div class="side-head">
+      <div class="side-title-row">
+        <span class="side-title">差异清单</span>
+        <span class="count-pill" id="countPill">0</span>
+        <span class="side-progress" id="sideProgress"></span>
+        <span class="build-tag" id="buildTag" title="页面构建版本（用于确认手机预览打开的是最新一版）">r7</span>
+      </div>
+      <div class="side-stats" id="sideStats">尚未载入图片</div>
+      <div id="sideNotes"></div>
+      <div class="m-exports" id="mExports">
+        <button class="btn" id="mBtnReport" type="button" title="导出带编号标注与变更清单的 PNG 报告">
+          <svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/></svg>导出标注图
+        </button>
       </div>
     </div>
 
