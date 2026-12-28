@@ -1715,6 +1715,66 @@ function cropSideStats(data, aw, box, slot) {
   }
   return { lum, n, coverage: cov / n, mean: [sr / n, sg / n, sb / n], sumLum };
 }
+/* 细微换色判据：只用「实际发生变化的像素」衡量颜色方向一致性与墨迹几何不变性。
+   整块均值会被未变背景稀释（例如深色 LOGO 轻微改色，均值 ΔE 不足 8），
+   因此不能仅凭整块 dE 区分「换色」与「内容变更」。常量内联，保证 Worker 序列化自包含。 */
+function subtleColorShift(dataA, dataB, aw, ah, box) {
+  const [bx, by, bw, bh] = box;
+  const x0 = clamp(bx, 0, aw - 1), y0 = clamp(by, 0, ah - 1);
+  const x1 = clamp(bx + bw, x0 + 1, aw), y1 = clamp(by + bh, y0 + 1, ah);
+  const w = x1 - x0, h = y1 - y0;
+  if (w < 2 || h < 2) return false;
+  // 四边边框均值，与 cropSideStats 保持一致，作为各侧背景色
+  let ar = 0, ag = 0, ab = 0, br = 0, bg = 0, bb = 0, bn = 0;
+  const top = y0 * aw + x0, bot = (y1 - 1) * aw + x0;
+  for (let x = 0; x < w; x++) {
+    const p = (top + x) << 2, q = (bot + x) << 2;
+    ar += dataA[p]; ag += dataA[p + 1]; ab += dataA[p + 2];
+    br += dataB[p]; bg += dataB[p + 1]; bb += dataB[p + 2];
+    ar += dataA[q]; ag += dataA[q + 1]; ab += dataA[q + 2];
+    br += dataB[q]; bg += dataB[q + 1]; bb += dataB[q + 2];
+    bn += 2;
+  }
+  for (let y = 1; y < h - 1; y++) {
+    const l = ((y0 + y) * aw + x0) << 2, r = ((y0 + y) * aw + x1 - 1) << 2;
+    ar += dataA[l]; ag += dataA[l + 1]; ab += dataA[l + 2];
+    br += dataB[l]; bg += dataB[l + 1]; bb += dataB[l + 2];
+    ar += dataA[r]; ag += dataA[r + 1]; ab += dataA[r + 2];
+    br += dataB[r]; bg += dataB[r + 1]; bb += dataB[r + 2];
+    bn += 2;
+  }
+  const bgA = [ar / bn, ag / bn, ab / bn], bgB = [br / bn, bg / bn, bb / bn];
+  let cnt = 0, flip = 0, sdr = 0, sdg = 0, sdb = 0, adr = 0, adg = 0, adb = 0;
+  let pos = 0, neg = 0, sA0 = 0, sA1 = 0, sA2 = 0, sB0 = 0, sB1 = 0, sB2 = 0;
+  for (let y = 0; y < h; y++) {
+    const base = ((y0 + y) * aw + x0) << 2;
+    for (let x = 0; x < w; x++) {
+      const p = base + (x << 2);
+      const a0 = dataA[p], a1 = dataA[p + 1], a2 = dataA[p + 2];
+      const b0 = dataB[p], b1 = dataB[p + 1], b2 = dataB[p + 2];
+      const dr = b0 - a0, dg = b1 - a1, db = b2 - a2;
+      if (Math.abs(dr) + Math.abs(dg) + Math.abs(db) < 8) continue;
+      cnt++;
+      sdr += dr; sdg += dg; sdb += db;
+      adr += Math.abs(dr); adg += Math.abs(dg); adb += Math.abs(db);
+      sA0 += a0; sA1 += a1; sA2 += a2; sB0 += b0; sB1 += b1; sB2 += b2;
+      const dl = 0.299 * dr + 0.587 * dg + 0.114 * db;
+      if (dl > 0) pos++; else if (dl < 0) neg++;
+      const inkA = Math.abs(a0 - bgA[0]) + Math.abs(a1 - bgA[1]) + Math.abs(a2 - bgA[2]) > 60;
+      const inkB = Math.abs(b0 - bgB[0]) + Math.abs(b1 - bgB[1]) + Math.abs(b2 - bgB[2]) > 60;
+      if (inkA !== inkB) flip++;
+    }
+  }
+  if (cnt < 8 || flip / cnt >= 0.15) return false;   // 墨迹几何改变 → 非单纯换色
+  const axisCoh = (Math.abs(sdr) + Math.abs(sdg) + Math.abs(sdb)) / (adr + adg + adb || 1);
+  if (axisCoh <= 0.8) return false;                  // 改色方向杂乱 → 非统一换色
+  const signRatio = (pos + neg) ? Math.abs(pos - neg) / (pos + neg) : 0;
+  const la = rgbToLab(sA0 / cnt, sA1 / cnt, sA2 / cnt);
+  const lb = rgbToLab(sB0 / cnt, sB1 / cnt, sB2 / cnt);
+  const dE = Math.hypot(la[0] - lb[0], la[1] - lb[1], la[2] - lb[2]);
+  if (dE <= 1.5) return false;                       // 压缩噪声级别，不算换色
+  return signRatio > 0.8 || dE > 8;                  // 一致明暗偏移，或等亮度色相替换
+}
 function classifyRegion(dataA, dataB, aw, ah, box) {
   const [bx, by, bw, bh] = box;
   const x0 = clamp(bx, 0, aw - 1), y0 = clamp(by, 0, ah - 1);
@@ -1740,7 +1800,10 @@ function classifyRegion(dataA, dataB, aw, ah, box) {
   if (sA.coverage < 0.03 && sB.coverage > 0.06) return 'added';
   if (sB.coverage < 0.03 && sA.coverage > 0.06) return 'removed';
   // 2) 明暗结构几乎一致、但整体颜色偏移明显 → 换色
-  if (dE > 8 && ((vA && vB && lcorr > 0.9) || (!vA && !vB))) return 'color';
+  const structural = (vA && vB && lcorr > 0.9) || (!vA && !vB);
+  if (dE > 8 && structural) return 'color';
+  // 2b) 细微换色：均值被未变背景稀释时，改看变化像素的颜色方向一致性与墨迹几何不变性
+  if (structural && subtleColorShift(dataA, dataB, aw, ah, safe)) return 'color';
   // 3) 其余（文字改写、图标替换等）→ 内容变更
   return 'content';
 }
@@ -2333,7 +2396,7 @@ function analyzePair(A, B, params, ignores, opts = {}) {
 
 /* ---------- 批量并行：内联 Web Worker 池（不依赖外部文件；失败自动回退主线程串行） ---------- */
 function buildAnalyzeWorkerSource() {
-  const fns = [clamp, colorDelta, hasManySiblings, antialiased, computeDiff, applyFineMask, ignoreRects, applyIgnores, clusterScanCells, clusterFromCells, clusterFromCellsFlat, clusterDiffs, sortReadingOrder, rgbToLab, cropSideStats, classifyRegion];
+  const fns = [clamp, colorDelta, hasManySiblings, antialiased, computeDiff, applyFineMask, ignoreRects, applyIgnores, clusterScanCells, clusterFromCells, clusterFromCellsFlat, clusterDiffs, sortReadingOrder, rgbToLab, cropSideStats, subtleColorShift, classifyRegion];
   return fns.map(fn => `const ${fn.name} = ${fn.toString()};`).join('\n') + `
 self.onmessage = function (ev) {
   const d = ev.data || {};
@@ -2598,7 +2661,7 @@ const diffPool = (() => {
 
 /* ---------- 大图重算管线并行：聚类 / 分类 / 热力图命中位图在后台线程执行（主线程只做轻量收尾与渲染） ---------- */
 function buildPipeWorkerSource() {
-  const fns = [clamp, rgbToLab, cropSideStats, classifyRegion, sortReadingOrder, ignoreRects, applyIgnores, applyIgnoreRectsBand, clusterScanCells, clusterScanMark, clusterFromCellsFlat, clusterFromCells, clusterDiffs, heatLayout, heatHitsBandScan, heatHitsBandMark, heatHitsBandRowOr, heatHitsBand, buildHeatHits];
+  const fns = [clamp, rgbToLab, cropSideStats, subtleColorShift, classifyRegion, sortReadingOrder, ignoreRects, applyIgnores, applyIgnoreRectsBand, clusterScanCells, clusterScanMark, clusterFromCellsFlat, clusterFromCells, clusterDiffs, heatLayout, heatHitsBandScan, heatHitsBandMark, heatHitsBandRowOr, heatHitsBand, buildHeatHits];
   return `const HEAT_MAX_EDGE = ${HEAT_MAX_EDGE};\n` + fns.map(fn => `const ${fn.name} = ${fn.toString()};`).join('\n') + `
 self.onmessage = function (ev) {
   const d = ev.data || {};
@@ -8906,7 +8969,7 @@ window.__icw = {
   rasterInfo: () => ({ entries: rasterCache.size, px: rasterCachePx, budgetPx: RASTER_CACHE_BUDGET_PX, maxPx: RASTER_CACHE_MAX_PX }),
   resetDiffStats: () => { diffStats.diffHits = 0; diffStats.diffMisses = 0; diffStats.heatHits = 0; diffStats.heatMisses = 0; },
   // r9：极端差异大图的主线程加速（缩略图后台并行编码 / 分类与聚类 / 热力图）
-  thumbPool, THUMB_ASYNC_MIN, THUMB_W, THUMB_H, cropThumbURL, assignThumbs, classifyRegion, cropSideStats, clusterDiffs, buildHeatCanvas,
+  thumbPool, THUMB_ASYNC_MIN, THUMB_W, THUMB_H, cropThumbURL, assignThumbs, classifyRegion, subtleColorShift, cropSideStats, clusterDiffs, buildHeatCanvas,
   // r10：聚类 / 分类 / 热力图后台线程 + 标题卡片 DOM 复用
   pipePool, buildPipeWorkerSource, shouldAsyncPipe, PIPE_CLASSIFY_SYNC_MAX, buildHeatHits, heatCanvasFromHits,
   heatLayout, heatHitsBandScan, heatHitsBandMark, heatHitsBandRowOr, clusterScanCells, clusterScanMark, clusterFromCells, clusterFromCellsFlat, ignoreRects, applyIgnoreRectsBand, planPipeBands,
