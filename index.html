@@ -894,6 +894,12 @@ html.js-ready .boot-warn{display:none}
         <input type="range" id="pFineTh" min="0.001" max="0.010" step="0.001" value="0.003" title="增强灵敏度：越小越敏感">
         <b id="vFineTh">0.003</b>
       </div>
+      <div class="param-row" title="启用 ODiff 兼容口径：YIQ 视觉色差（35215×阈值²）+ 默认阈值 0.1 + 关闭抗锯齿与细微色差增强；侧栏与报告输出 odiff diffCount / diffPercentage 指标">
+        <label class="switch2"><input type="checkbox" id="pOdiff"><span class="switch-ui"></span>ODiff 兼容模式</label>
+      </div>
+      <div class="param-row" title="忽略字体与边缘抗锯齿产生的伪差异（ODiff 默认关闭此项）；关闭后边缘细微变化也会被计入">
+        <label class="switch2"><input type="checkbox" id="pAA" checked><span class="switch-ui"></span>抗锯齿过滤</label>
+      </div>
       <div class="param-foot">
         <label class="switch"><input type="checkbox" id="pShowBoxes" checked><span class="switch-ui"></span>显示差异框与编号</label>
         <button class="link-btn" id="pReset" type="button">恢复默认</button>
@@ -1115,7 +1121,8 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 /* ================= constants & tiny utils ================= */
-const DEFAULTS = { threshold: 0.07, minArea: 24, mergeGap: 16, fine: false, fineTh: 0.003, showBoxes: true };
+const DEFAULTS = { threshold: 0.07, minArea: 24, mergeGap: 16, fine: false, fineTh: 0.003, aa: true, odiff: false, showBoxes: true };
+const ODIFF_DEFAULTS = { threshold: 0.1, aa: false, fine: false };  // ODiff 默认：YIQ 阈值 0.1、antialiasing=false
 const MIN_SCALE = 0.01, MAX_SCALE = 24;
 const FONT_STACK = '"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif';
 const MONO_STACK = '"Cascadia Code",Consolas,"SF Mono",Menlo,monospace';
@@ -1333,7 +1340,7 @@ function antialiased(img, x1, y1, w, h, img2, u32, u32b) {
   return (hasManySiblings(img, minX, minY, w, h, u32) && hasManySiblings(img2, minX, minY, w, h, u32b)) ||
          (hasManySiblings(img, maxX, maxY, w, h, u32) && hasManySiblings(img2, maxX, maxY, w, h, u32b));
 }
-function computeDiff(a, b, w, h, threshold) {
+function computeDiff(a, b, w, h, threshold, aa = true) {
   const n = w * h;
   const mask = new Uint8Array(n);
   const maxDelta = 35215 * threshold * threshold;
@@ -1361,7 +1368,7 @@ function computeDiff(a, b, w, h, threshold) {
       const dq = (r1 * 0.21147017 - g1 * 0.52261711 + b1 * 0.31114694) - (r2 * 0.21147017 - g2 * 0.52261711 + b2 * 0.31114694);
       const delta = 0.5053 * dy * dy + 0.299 * di * di + 0.1957 * dq * dq;
       if (delta > maxDelta) {
-        if (!antialiased(a, x, y, w, h, b, ua, ub) && !antialiased(b, x, y, w, h, a, ub, ua)) {
+        if (aa === false || (!antialiased(a, x, y, w, h, b, ua, ub) && !antialiased(b, x, y, w, h, a, ub, ua))) {
           mask[i] = 1;
           count++;
         }
@@ -2339,12 +2346,12 @@ function buildHeatCanvas(mask, aw, ah) {
    调整最小面积 / 合并间距 / 忽略区时直接复用掩码，热力图层也按（掩码 + 忽略区）复用 */
 const diffCache = new WeakMap();   // key: rA（栅格缓存条目）→ { rB, threshold, aw, ah, mask, diffCount, work, heat }
 const diffStats = { diffHits: 0, diffMisses: 0, heatHits: 0, heatMisses: 0 };
-function diffCacheHit(rA, rB, aw, ah, threshold, fine, fineTh) {
+function diffCacheHit(rA, rB, aw, ah, threshold, fine, fineTh, aa = true) {
   const e = rA ? diffCache.get(rA) : null;
-  return (e && e.rB === rB && e.threshold === threshold && !!e.fine === !!fine && (e.fineTh || 0) === (fineTh || 0) && e.aw === aw && e.ah === ah) ? e : null;
+  return (e && e.rB === rB && e.threshold === threshold && !!e.fine === !!fine && (e.fineTh || 0) === (fineTh || 0) && (e.aa !== false) === (aa !== false) && e.aw === aw && e.ah === ah) ? e : null;
 }
-function diffCachePut(rA, rB, aw, ah, threshold, fine, fineTh, mask, diffCount) {
-  const e = { rB, threshold, fine: !!fine, fineTh: fineTh || 0, aw, ah, mask, diffCount, work: new Uint8Array(mask.length), heat: null };
+function diffCachePut(rA, rB, aw, ah, threshold, fine, fineTh, mask, diffCount, aa = true) {
+  const e = { rB, threshold, fine: !!fine, fineTh: fineTh || 0, aa: aa !== false, aw, ah, mask, diffCount, work: new Uint8Array(mask.length), heat: null };
   if (rA) diffCache.set(rA, e);
   return e;
 }
@@ -2406,16 +2413,16 @@ function analyzePair(A, B, params, ignores, opts = {}) {
   // 不降采样：按原图分辨率逐像素比对（aw=W、ah=H）
   const aw = Math.max(2, Math.round(W)), ah = Math.max(2, Math.round(H));
   const rA = getRaster(A.src, aw, ah), rB = getRaster(B.src, aw, ah);
-  let dc = diffCacheHit(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh);
+  let dc = diffCacheHit(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh, params.aa);
   let baseMs = 0;
   if (dc) diffStats.diffHits++;
   else {
     diffStats.diffMisses++;
     const t0 = performance.now();
-    const d = computeDiff(rA.data.data, rB.data.data, aw, ah, params.threshold);
+    const d = computeDiff(rA.data.data, rB.data.data, aw, ah, params.threshold, params.aa !== false);
     if (params.fine) d.diffCount += applyFineMask(d.mask, rA.data.data, rB.data.data, aw, ah, 0, params.fineTh);
     baseMs = performance.now() - t0;
-    dc = diffCachePut(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh, d.mask, d.diffCount);
+    dc = diffCachePut(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh, d.mask, d.diffCount, params.aa);
   }
   return runPipeline(rA, rB, dc, params, ignores, A, B, W, H, opts.thumbs !== false, baseMs);
 }
@@ -2429,7 +2436,7 @@ self.onmessage = function (ev) {
   try {
     const dataA = new Uint8ClampedArray(d.bufA), dataB = new Uint8ClampedArray(d.bufB);
     const t0 = performance.now();
-    const r = computeDiff(dataA, dataB, d.aw, d.ah, d.threshold);
+    const r = computeDiff(dataA, dataB, d.aw, d.ah, d.threshold, d.aa !== false);
     if (d.fine) r.diffCount += applyFineMask(r.mask, dataA, dataB, d.aw, d.ah, 0, d.fineTh);
     const ign = applyIgnores(r.mask, d.aw, d.ah, d.W, d.H, d.ignores || []);
     let raw = clusterDiffs(r.mask, d.aw, d.ah, d.W, d.H, d.params);
@@ -2536,7 +2543,7 @@ async function analyzePairAsync(A, B, params, ignores, opts = {}) {
     if (B.src && typeof B.src === 'object') rasterDrop(B.src);
     const bufA = rA.data.data, bufB = rB.data.data;
     const res = await analyzePool.run({
-      W, H, aw, ah, threshold: params.threshold, fine: params.fine, fineTh: params.fineTh,
+      W, H, aw, ah, threshold: params.threshold, aa: params.aa !== false, fine: params.fine, fineTh: params.fineTh,
       params: { minArea: params.minArea, mergeGap: params.mergeGap },
       ignores: (ignores || []).map(ig => ({ id: ig.id, bbox: ig.bbox.slice() })),
       bufA: bufA.buffer, bufB: bufB.buffer,
@@ -2559,7 +2566,7 @@ self.onmessage = function (ev) {
   const d = ev.data || {};
   try {
     const a = new Uint8ClampedArray(d.bufA), b = new Uint8ClampedArray(d.bufB);
-    const r = computeDiff(a, b, d.w, d.rows, d.threshold);
+    const r = computeDiff(a, b, d.w, d.rows, d.threshold, d.aa !== false);
     // 只回传带内行（去掉上下各 1 行重叠）
     const start = d.skipTop * d.w, len = d.outRows * d.w;
     const band = r.mask.subarray(start, start + len);
@@ -2647,7 +2654,7 @@ const diffPool = (() => {
   }
   /* 把整图按行切成若干带（上下各多带 1 行重叠，保证抗锯齿判定与整图一致），并发计算后拼回完整掩码。
      输入是缓存的栅格缓冲区：只读取并复制各带副本，不转移原缓冲区，栅格缓存保持有效 */
-  async function runBands(dataA, dataB, w, h, threshold, token) {
+  async function runBands(dataA, dataB, w, h, threshold, token, aa = true) {
     if (!supported()) throw new Error('当前浏览器不支持并行计算线程');
     if (token && token.cancelled) return null;
     if (!maxWorkers) maxWorkers = clamp(Math.round((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2), 1, 4);
@@ -2668,7 +2675,7 @@ const diffPool = (() => {
     }
     const results = await Promise.all(jobs.map((jb) => {
       if (token && token.cancelled) return Promise.resolve({ ok: false, cancelled: true });
-      return runTask({ w, rows: jb.rows, skipTop: jb.skipTop, outRows: jb.outRows, threshold, bufA: jb.sA.buffer, bufB: jb.sB.buffer }, [jb.sA.buffer, jb.sB.buffer], token);
+      return runTask({ w, rows: jb.rows, skipTop: jb.skipTop, outRows: jb.outRows, threshold, aa: aa !== false, bufA: jb.sA.buffer, bufB: jb.sB.buffer }, [jb.sA.buffer, jb.sB.buffer], token);
     }));
     if (token && token.cancelled) return null;
     const mask = new Uint8Array(px);
@@ -3187,7 +3194,7 @@ function shouldAsyncDiff(A, B) {
   if (!diffPool.supported()) return false;
   const aw = Math.max(2, Math.round(W)), ah = Math.max(2, Math.round(H));
   const eA = A.src ? rasterCache.get(A.src) : null, eB = B.src ? rasterCache.get(B.src) : null;
-  if (eA && eB && diffCacheHit(eA, eB, aw, ah, state.params.threshold, state.params.fine, state.params.fineTh)) return false;   // 已有缓存：主线程复用更快
+  if (eA && eB && diffCacheHit(eA, eB, aw, ah, state.params.threshold, state.params.fine, state.params.fineTh, state.params.aa)) return false;   // 已有缓存：主线程复用更快
   return true;
 }
 function startAsyncCompare(A, B, seq, opts, rAin, rBin) {
@@ -3212,13 +3219,13 @@ function startAsyncCompare(A, B, seq, opts, rAin, rBin) {
     return;
   }
   const tStart = performance.now();
-  diffPool.runBands(rA.data.data, rB.data.data, aw, ah, params.threshold, token).then((band) => {
+  diffPool.runBands(rA.data.data, rB.data.data, aw, ah, params.threshold, token, params.aa !== false).then((band) => {
     if (token.cancelled || seq !== compareSeq) return;
     state.diffToken = null;
     if (!band) return;
     // 分带只算主阈值；增强层在主线程对合并后的完整掩码统一执行，保证块判定与同步路径逐像素一致
     if (params.fine) band.diffCount += applyFineMask(band.mask, rA.data.data, rB.data.data, aw, ah, 0, params.fineTh);
-    const dc = diffCachePut(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh, band.mask, band.diffCount);
+    const dc = diffCachePut(rA, rB, aw, ah, params.threshold, params.fine, params.fineTh, band.mask, band.diffCount, params.aa);
     if (!opts.sync && shouldAsyncPipe(A, B)) {
       // 差异算完后，聚类 / 分类 / 热力图继续交给后台线程（保持「正在比对大图」状态直到清单就绪）
       startPipeRecompute(A, B, seq, opts, rA, rB, dc, performance.now() - tStart, { params, ignores, keepComparing: true });
@@ -3327,7 +3334,7 @@ function runCompare(opts = {}) {
     let rA, rB;
     try { rA = getRaster(A.src, aw, ah); rB = getRaster(B.src, aw, ah); }
     catch (e) { toast('图片读取失败，无法比对'); return; }
-    const dc = diffCacheHit(rA, rB, aw, ah, state.params.threshold, state.params.fine, state.params.fineTh);
+    const dc = diffCacheHit(rA, rB, aw, ah, state.params.threshold, state.params.fine, state.params.fineTh, state.params.aa);
     if (dc) {
       // 复用差异缓存：只重算聚类 / 分类 / 热力图，全部在后台线程执行，主线程立即返回、旧清单保持显示
       diffStats.diffHits++;
@@ -4562,8 +4569,13 @@ function updateSummary() {
   if (an) {
     sideStats.innerHTML = '';
     const add = (t) => { const s = document.createElement('span'); s.textContent = t; sideStats.appendChild(s); };
-    add(`变化像素 ${fmtNum(an.diffCount)}`);
-    add(`占全图 ${(an.diffCount / an.total * 100).toFixed(2)}%`);
+    if (state.params.odiff) {
+      add(`odiff diffCount ${fmtNum(an.diffCount)}`);
+      add(`diffPercentage ${(an.diffCount / an.total * 100).toFixed(2)}%`);
+    } else {
+      add(`变化像素 ${fmtNum(an.diffCount)}`);
+      add(`占全图 ${(an.diffCount / an.total * 100).toFixed(2)}%`);
+    }
     add(`检测用时 ${an.ms} ms`);
   } else {
     sideStats.textContent = '尚未载入图片';
@@ -5031,7 +5043,8 @@ function buildReportJSON() {
     old: { name: A.name, width: A.width, height: A.height, kind: (A.doc && A.doc.kindLabel) || '图片', pages: sidePageCount(A), page: state.page + 1 },
     new: { name: B.name, width: B.width, height: B.height, kind: (B.doc && B.doc.kindLabel) || '图片', pages: sidePageCount(B), page: state.page + 1 },
     pageInfo: totalPages > 1 ? { index: state.page + 1, total: totalPages, oldLabel: A.curLabel || '', newLabel: B.curLabel || '' } : null,
-    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh },
+    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh, antialiasing: state.params.aa !== false, odiff: !!state.params.odiff },
+    odiff: state.params.odiff && an ? { diffCount: an.diffCount, diffPercentage: +(an.diffCount / an.total * 100).toFixed(4), threshold: state.params.threshold, antialiasing: state.params.aa !== false } : null,
     analysis: an ? {
       workWidth: an.aw, workHeight: an.ah,
       diffPixels: an.diffCount,
@@ -6693,7 +6706,8 @@ function buildBatchJSON() {
     tool: '内容比对工作台',
     scene: '改稿追踪 · 批量任务队列',
     exportedAt: new Date().toISOString(),
-    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh },
+    params: { threshold: state.params.threshold, minAreaPx2: state.params.minArea, mergeGapPx: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh, antialiasing: state.params.aa !== false, odiff: !!state.params.odiff },
+    odiff: state.params.odiff && an ? { diffCount: an.diffCount, diffPercentage: +(an.diffCount / an.total * 100).toFixed(4), threshold: state.params.threshold, antialiasing: state.params.aa !== false } : null,
     totals: tot,
     jobs: jobs.map((job, i) => ({
       index: i + 1,
@@ -7519,7 +7533,7 @@ function serializeIgnores(list) { return (list || []).map(ig => ({ id: ig.id, bb
 function serializeSession() {
   return {
     v: 1, savedAt: Date.now(),
-    params: { threshold: state.params.threshold, minArea: state.params.minArea, mergeGap: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh },
+    params: { threshold: state.params.threshold, minArea: state.params.minArea, mergeGap: state.params.mergeGap, fine: !!state.params.fine, fineTh: state.params.fineTh, antialiasing: state.params.aa !== false, odiff: !!state.params.odiff },
     showBoxes: !!state.showBoxes, mode: state.mode,
     activeJobId: state.activeJobId,
     parallel: clamp(Number(state.parallel) || 2, 1, 4),
@@ -7635,6 +7649,8 @@ async function restoreSession() {
     mergeGap: clamp(Math.round(Number(p.mergeGap) || DEFAULTS.mergeGap), 4, 60),
     fine: p.fine === true,
     fineTh: clamp(Number(p.fineTh) || DEFAULTS.fineTh, 0.001, 0.05),
+    aa: p.antialiasing !== false && p.aa !== false,
+    odiff: p.odiff === true,
     showBoxes: DEFAULTS.showBoxes,
   };
   state.showBoxes = saved.showBoxes !== false;
@@ -8754,24 +8770,30 @@ $('#onionRange').addEventListener('input', (e) => {
 
 // params
 const pThreshold = $('#pThreshold'), pMinArea = $('#pMinArea'), pGap = $('#pGap'), pShowBoxes = $('#pShowBoxes');
-const pFine = $('#pFine'), pFineTh = $('#pFineTh');
+const pFine = $('#pFine'), pFineTh = $('#pFineTh'), pOdiff = $('#pOdiff'), pAA = $('#pAA');
 function updateParamLabels() {
   $('#vThreshold').textContent = Number(state.params.threshold).toFixed(2);
   $('#vMinArea').textContent = String(state.params.minArea);
   $('#vGap').textContent = String(state.params.mergeGap);
+  pOdiff.checked = !!state.params.odiff;
+  pAA.checked = state.params.aa !== false;
   pFine.checked = !!state.params.fine;
+  pFine.disabled = !!state.params.odiff;
+  pFine.parentElement.style.opacity = state.params.odiff ? '0.45' : '1';
   pFineTh.value = String(state.params.fineTh || DEFAULTS.fineTh);
-  pFineTh.disabled = !state.params.fine;
-  pFineTh.style.opacity = state.params.fine ? '1' : '0.4';
+  pFineTh.disabled = !state.params.fine || !!state.params.odiff;
+  pFineTh.style.opacity = state.params.fine && !state.params.odiff ? '1' : '0.4';
   $('#vFineTh').textContent = Number(state.params.fineTh || DEFAULTS.fineTh).toFixed(3);
-  $('#vFineTh').style.opacity = state.params.fine ? '1' : '0.4';
+  $('#vFineTh').style.opacity = state.params.fine && !state.params.odiff ? '1' : '0.4';
 }
 let paramTimer = 0;
 function onParamInput() {
   state.params.threshold = parseFloat(pThreshold.value);
   state.params.minArea = parseInt(pMinArea.value, 10);
   state.params.mergeGap = parseInt(pGap.value, 10);
-  state.params.fine = !!pFine.checked;
+  state.params.odiff = !!pOdiff.checked;
+  state.params.aa = !!pAA.checked;
+  state.params.fine = state.params.odiff ? false : !!pFine.checked;
   state.params.fineTh = parseFloat(pFineTh.value);
   updateParamLabels();
   clearTimeout(paramTimer);
@@ -8780,6 +8802,19 @@ function onParamInput() {
     schedulePersist();
   }, 110);
 }
+pOdiff.addEventListener('change', () => {
+  if (pOdiff.checked) {
+    // 对齐 ODiff 默认口径：YIQ 阈值 0.1、antialiasing=false、无细微色差增强
+    state.params.threshold = ODIFF_DEFAULTS.threshold;
+    state.params.aa = ODIFF_DEFAULTS.aa;
+    state.params.fine = ODIFF_DEFAULTS.fine;
+    pThreshold.value = String(ODIFF_DEFAULTS.threshold);
+    pAA.checked = ODIFF_DEFAULTS.aa;
+    pFine.checked = ODIFF_DEFAULTS.fine;
+  }
+  onParamInput();
+});
+pAA.addEventListener('change', onParamInput);
 pThreshold.addEventListener('input', onParamInput);
 pMinArea.addEventListener('input', onParamInput);
 pGap.addEventListener('input', onParamInput);
@@ -8804,6 +8839,8 @@ $('#pReset').addEventListener('click', (e) => {
   pGap.value = String(DEFAULTS.mergeGap);
   pFine.checked = DEFAULTS.fine;
   pFineTh.value = String(DEFAULTS.fineTh);
+  pOdiff.checked = DEFAULTS.odiff;
+  pAA.checked = DEFAULTS.aa;
   pShowBoxes.checked = true;
   updateParamLabels();
   if (state.A && state.B) runCompare({ keepView: true });
@@ -9046,6 +9083,8 @@ window.__icw = {
   FINE_BLOCK, FINE_TH, FINE_RATIO, FINE_MIN_MEAN, FINE_MIN_VEC, applyFineMask,
   // r22：OCR 准确率（自适应留白、灰度对比拉伸、单行 PSM、纯英文模型复核）
   cropCanvasForOcr, ocrCropCanvas, loadOcrLib, getOcrWorker, cleanOcr, ocrHasCJK, ocrBestResult, runOcr,
+  // r23：ODiff 兼容模式（YIQ 阈值 + 抗锯齿开关 + diffCount/diffPercentage 指标）
+  ODIFF_DEFAULTS, odiffMetrics: an => an ? { diffCount: an.diffCount, diffPercentage: +(an.diffCount / an.total * 100).toFixed(4) } : null,
 };
 })();
 </script>
