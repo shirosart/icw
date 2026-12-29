@@ -2035,6 +2035,32 @@ function cropCanvasForOcr(src, frameW, frameH, bbox, pad = 10) {
   try { g.drawImage(src, x * kx, y * ky, sw * kx, sh * ky, 0, 0, c.width, c.height); } catch (e) {}
   return c;
 }
+/* OCR 专用裁剪：自适应留白（避免把相邻行与标注框线带进识别）+ 灰度对比拉伸（消除深色/彩色底干扰） */
+function ocrCropCanvas(src, frameW, frameH, bbox) {
+  const kx = src.width / frameW, ky = src.height / frameH;
+  const pad = clamp(Math.round(bbox[3] * 0.1), 4, 12);
+  const x = Math.max(0, bbox[0] - pad), y = Math.max(0, bbox[1] - pad);
+  const sw = Math.max(1, Math.min(frameW, bbox[0] + bbox[2] + pad) - x);
+  const sh = Math.max(1, Math.min(frameH, bbox[1] + bbox[3] + pad) - y);
+  const k = clamp(96 / sh, 1, 8);
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  try { g.drawImage(src, x * kx, y * ky, sw * kx, sh * ky, 0, 0, c.width, c.height); } catch (e) {}
+  const id = g.getImageData(0, 0, c.width, c.height), d = id.data;
+  let lo = 255, hi = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    d[i] = d[i + 1] = d[i + 2] = v;
+    if (v < lo) lo = v; if (v > hi) hi = v;
+  }
+  const span = Math.max(1, hi - lo);
+  for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = Math.round((d[i] - lo) * 255 / span);
+  g.putImageData(id, 0, 0);
+  return c;
+}
 
 /* ================= compare pipeline ================= */
 let compareSeq = 0;
@@ -4666,7 +4692,7 @@ function buildOcrBox(it) {
   if (it.ocr === 'busy') {
     const d = document.createElement('div');
     d.className = 'ocr-note';
-    d.textContent = '正在识别文字… 首次使用需下载中文模型，请稍候';
+    d.textContent = '正在识别文字… 首次使用需下载识别模型，请稍候';
     box.appendChild(d);
     return box;
   }
@@ -4699,7 +4725,8 @@ function buildOcrBox(it) {
   box.append(mkRow('旧版', textA), mkRow('新版', textB));
   const note = document.createElement('div');
   note.className = 'ocr-note';
-  note.textContent = `OCR 置信度：旧 ${confA}% / 新 ${confB}% · 结果仅供参考`;
+  note.textContent = `OCR 置信度：旧 ${confA}% / 新 ${confB}% · 结果仅供参考` +
+    (Math.min(confA, confB) < 70 ? '（置信度较低，建议人工核对）' : '');
   box.appendChild(note);
   return box;
 }
@@ -4784,7 +4811,7 @@ function getCardTpl() {
       '<div class="item-meta"><span></span><span class="sep">·</span><span></span><span class="sep">·</span><span></span><span class="sep">·</span><span></span></div>' +
       '<div class="note-box" title="点击编辑备注"><span class="note-ic">' + icon('pen', 13) + '</span><span class="note-tx"></span></div>' +
       '<div class="actions">' +
-        '<button type="button" class="mini-btn ocr" title="用浏览器 OCR 识别改前 / 改后文案（首次需联网下载中文模型）">' + icon('text', 14) + '<span>识别文字</span></button>' +
+        '<button type="button" class="mini-btn ocr" title="用浏览器 OCR 识别改前 / 改后文案（首次需联网下载识别模型）">' + icon('text', 14) + '<span>识别文字</span></button>' +
         '<span class="sp"></span>' +
         '<button type="button" class="mini-btn note" title="为该差异添加人工备注（写入 JSON 与标注图）">' + icon('pen', 14) + '<span>备注</span></button>' +
         '<button type="button" class="mini-btn ok">' + icon('check', 14) + '<span>确认</span></button>' +
@@ -4882,6 +4909,8 @@ function toggleStatus(id, status) {
 
 /* ================= OCR (optional, lazy-loaded from CDN) ================= */
 let ocrLibPromise = null, ocrWorkerPromise = null;
+const ocrWorkers = new Map();
+let ocrToastShown = false;
 function loadOcrLib() {
   if (window.Tesseract && window.Tesseract.createWorker) return Promise.resolve(window.Tesseract);
   if (!ocrLibPromise) {
@@ -4896,20 +4925,26 @@ function loadOcrLib() {
   }
   return ocrLibPromise;
 }
-async function getOcrWorker() {
-  if (ocrWorkerPromise) return ocrWorkerPromise;
-  ocrWorkerPromise = (async () => {
-    toast('首次文字识别：正在加载 OCR 引擎与中文模型（约 30MB），请稍候…', 5000);
+async function getOcrWorker(lang = 'chi_sim+eng') {
+  if (lang === 'chi_sim+eng' && ocrWorkerPromise) return ocrWorkerPromise;
+  if (ocrWorkers.has(lang)) return ocrWorkers.get(lang);
+  const p = (async () => {
+    if (!ocrToastShown) {
+      ocrToastShown = true;
+      toast('首次文字识别：正在加载 OCR 引擎与识别模型（约 30MB），请稍候…', 5000);
+    }
     const T = await loadOcrLib();
-    return await T.createWorker('chi_sim+eng', 1, {
+    return await T.createWorker(lang, 1, {
       workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
       corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.0',
       langPath: 'https://tessdata.projectnaptha.com/4.0.0',
       logger: () => {},
     });
   })();
-  try { return await ocrWorkerPromise; }
-  catch (e) { ocrWorkerPromise = null; ocrLibPromise = null; throw e; }
+  ocrWorkers.set(lang, p);
+  if (lang === 'chi_sim+eng') ocrWorkerPromise = p;
+  try { return await p; }
+  catch (e) { ocrWorkers.delete(lang); if (lang === 'chi_sim+eng') ocrWorkerPromise = null; ocrLibPromise = null; throw e; }
 }
 function cleanOcr(text) {
   return String(text || '')
@@ -4917,7 +4952,24 @@ function cleanOcr(text) {
     .replace(/[ \t]+/g, ' ')
     .replace(/(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, '')
     .replace(/\s*\n+\s*/g, ' ')
+    .replace(/^\|+|\|+$/g, '')
     .trim();
+}
+const ocrHasCJK = s => /[\u3400-\u9fff\uf900-\ufaff]/.test(String(s || ''));
+async function ocrBestResult(worker, canvas) {
+  const r = await worker.recognize(canvas);
+  let best = r;
+  const conf = r && r.data ? (r.data.confidence || 0) : 0;
+  // 低置信度时补充多行块模式，避免单行模式截断多行文本
+  if (conf < 75) {
+    try {
+      await worker.setParameters({ tessedit_pageseg_mode: '6' });
+      const r2 = await worker.recognize(canvas);
+      if ((r2.data.confidence || 0) > conf) best = r2;
+    } catch (e) {}
+    try { await worker.setParameters({ tessedit_pageseg_mode: '7' }); } catch (e) {}
+  }
+  return best;
 }
 async function runOcr(id) {
   const it = state.items.find(i => i.id === id);
@@ -4929,10 +4981,22 @@ async function runOcr(id) {
     const cur = state.items.find(i => i.id === id);
     if (!cur) return;
     const frameW = state.A.width, frameH = state.A.height;
-    const ca = cropCanvasForOcr(state.A.src, frameW, frameH, cur.bbox, 32);
-    const cb = cropCanvasForOcr(state.B.src, frameW, frameH, cur.bbox, 32);
-    const ra = await worker.recognize(ca);
-    const rb = await worker.recognize(cb);
+    const ca = ocrCropCanvas(state.A.src, frameW, frameH, cur.bbox);
+    const cb = ocrCropCanvas(state.B.src, frameW, frameH, cur.bbox);
+    await worker.setParameters({ tessedit_pageseg_mode: '7' });
+    let ra = await ocrBestResult(worker, ca);
+    let rb = await ocrBestResult(worker, cb);
+    // 纯英文场景用英文模型复核，避免 chi_sim 语言模型对拉丁字母的误判
+    if (!ocrHasCJK(ra.data.text) && !ocrHasCJK(rb.data.text)) {
+      try {
+        const eng = await getOcrWorker('eng');
+        await eng.setParameters({ tessedit_pageseg_mode: '7' });
+        const ea = await ocrBestResult(eng, ca);
+        const eb = await ocrBestResult(eng, cb);
+        if ((ea.data.confidence || 0) > (ra.data.confidence || 0)) ra = ea;
+        if ((eb.data.confidence || 0) > (rb.data.confidence || 0)) rb = eb;
+      } catch (e) {}
+    }
     const cur2 = state.items.find(i => i.id === id);
     if (!cur2) return;
     cur2.ocr = {
@@ -8980,6 +9044,8 @@ window.__icw = {
   IMG_HI_MAX_PX, IMG_HI_MAX_PX_TOUCH, IMG_HI_MAX_EDGE, imgHiMaxPx, IMG_SHARP_LEVELS, IMG_SHARP_SIGMA, ensureSharpFilters, imgSharpRender, imagePage,
   // r16：细微色差增强（通用局部方向一致性判据）
   FINE_BLOCK, FINE_TH, FINE_RATIO, FINE_MIN_MEAN, FINE_MIN_VEC, applyFineMask,
+  // r22：OCR 准确率（自适应留白、灰度对比拉伸、单行 PSM、纯英文模型复核）
+  cropCanvasForOcr, ocrCropCanvas, loadOcrLib, getOcrWorker, cleanOcr, ocrHasCJK, ocrBestResult, runOcr,
 };
 })();
 </script>
